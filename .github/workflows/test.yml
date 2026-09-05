@@ -1,0 +1,26 @@
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install build
+      - run: python -m build
+      - run: |
+          python -m venv /tmp/installed
+          /tmp/installed/bin/pip install dist/*.whl 'flip-notebook==0.22.0'
+          FLIP_TEST_COMMAND=/tmp/installed/bin/flip /tmp/installed/bin/python -m unittest discover -s tests -v
+          /tmp/installed/bin/flip-youtube --doctor
+          test -f "$(/tmp/installed/bin/flip-youtube --plugin-path)/flip-plugin.toml"
+          /tmp/installed/bin/flip plugin doctor "$(/tmp/installed/bin/flip-youtube --plugin-path)"
+          cd /tmp
+          /tmp/installed/bin/flip-youtube abcDEF123_- /tmp/capture --import-json "$GITHUB_WORKSPACE/examples/manual.json" --synthetic
+          /tmp/installed/bin/flip-youtube --extract /tmp/capture/evidence.json --out /tmp/transcript.txt
+          if /tmp/installed/bin/flip-youtube --extract /tmp/capture/evidence.json --out /tmp/transcript.txt; then exit 1; fi

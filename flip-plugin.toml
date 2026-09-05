@@ -1,0 +1,12 @@
+[plugin]
+id = "lavallee/youtube-evidence"
+version = "0.1.0"
+summary = "Capture timestamped video transcripts with explicit origin and quote verification."
+license = "MIT"
+requires_flip = ">=0.22"
+capabilities = ["definitions"]
+[exports]
+workflows = ["workflows/youtube-evidence.toml"]
+skills = ["skills/youtube-evidence/SKILL.md"]
+examples = ["examples/"]
+docs = ["README.md"]

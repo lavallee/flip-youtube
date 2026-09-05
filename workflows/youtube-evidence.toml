@@ -1,0 +1,23 @@
+id = "youtube-evidence"
+version = "0.1"
+summary = "Capture one video transcript and verify the moments relied upon."
+entry = "capture"
+[[phase]]
+id = "capture"
+guide = "Capture the named video through the configured talk lane; record language and caption origin."
+produces = ["transcript-source"]
+next = "read"
+[[phase]]
+id = "read"
+guide = "Read the selected track and coverage limits. Manual means backend-classified manual, not verified speaker wording."
+produces = ["source-judgment"]
+next = "verify"
+[[phase]]
+id = "verify"
+guide = "Check each relied-upon quotation, name, and number against the audio at the saved timestamp; record unresolved uncertainty."
+produces = ["quote-checks"]
+next = "close"
+[[phase]]
+id = "close"
+guide = "Update claims using source ids; run doctor and close the session with remaining verification work."
+produces = ["handoff"]
