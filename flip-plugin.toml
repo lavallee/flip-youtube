@@ -1,6 +1,6 @@
 [plugin]
 id = "lavallee/youtube-evidence"
-version = "0.1.0"
+version = "0.2.0"
 summary = "Capture timestamped video transcripts with explicit origin and quote verification."
 license = "MIT"
 requires_flip = ">=0.22"

@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 [project]
 name = "flip-youtube"
-version = "0.1.0"
+version = "0.2.0"
 description = "Timestamped transcript evidence bundles around established video tools"
 readme = "README.md"
 requires-python = ">=3.12"

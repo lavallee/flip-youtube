@@ -1,5 +1,5 @@
 id = "youtube-evidence"
-version = "0.1"
+version = "0.2"
 summary = "Capture one video transcript and verify the moments relied upon."
 entry = "capture"
 [[phase]]

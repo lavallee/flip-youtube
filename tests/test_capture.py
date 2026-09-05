@@ -1,4 +1,3 @@
-import copy
 import json
 import tempfile
 import unittest
@@ -6,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from flip_youtube.archive import read_member
 from flip_youtube.cli import CaptureError, bundle, fetch, main, plugin_path, video_id
 
 FIXTURE = {"video_id": "abcDEF123_-", "language": "en", "origin": "manual-captions",
@@ -49,7 +49,7 @@ class CaptureTests(unittest.TestCase):
             raw = json.dumps(FIXTURE).encode()
             bundle(FIXTURE, a, raw_bytes=raw)
             bundle(FIXTURE, b, raw_bytes=raw)
-            self.assertEqual((a/"backend.json").read_bytes(), raw)
+            self.assertEqual(read_member(a, "backend.json"), raw)
             self.assertEqual({p.name:p.read_bytes() for p in a.iterdir()},
                              {p.name:p.read_bytes() for p in b.iterdir()})
             with self.assertRaises(CaptureError):
@@ -75,10 +75,10 @@ class CaptureTests(unittest.TestCase):
             audio = root/"input.wav"
             audio.write_bytes(b"synthetic audio" * 1000)
             evidence = bundle(payload, root/"capture", audio=audio)
-            self.assertEqual((root/"capture/audio.bin").read_bytes(), audio.read_bytes())
+            self.assertEqual(read_member(root/"capture", "audio.bin"), audio.read_bytes())
             self.assertEqual(len(evidence["audio_sha256"]), 64)
             out = root/"text.txt"
-            self.assertEqual(main(["--extract", str(root/"capture/audio.bin"), "--out", str(out)]), 0)
+            self.assertEqual(main(["--extract", str(root/"capture/bundle.zip"), "--out", str(out)]), 0)
             self.assertIn("Twelve items", out.read_text())
 
     def test_mismatch_and_invalid_json_refused(self):
@@ -98,14 +98,14 @@ class CaptureTests(unittest.TestCase):
             output = root / "existing.txt"
             output.write_text("human derivative")
             symlink = root / "alias.txt"
-            symlink.symlink_to(capture / "evidence.json")
+            symlink.symlink_to(capture / "bundle.zip")
             hardlink = root / "hardlink.txt"
-            hardlink.hardlink_to(capture / "backend.json")
+            hardlink.hardlink_to(capture / "bundle.zip")
             dangling = root / "dangling.txt"
             dangling.symlink_to(root / "missing.txt")
             for target in [output, symlink, hardlink, dangling, *original]:
                 with self.subTest(target=target):
-                    self.assertEqual(main(["--extract", str(capture / "backend.json"),
+                    self.assertEqual(main(["--extract", str(capture / "bundle.zip"),
                                            "--out", str(target)]), 1)
             self.assertEqual(output.read_text(), "human derivative")
             self.assertFalse((root / "missing.txt").exists())
@@ -135,7 +135,7 @@ class CaptureTests(unittest.TestCase):
             receipt = json.loads((dest / "flip.json").read_text())
             self.assertNotIn("backend_version", evidence)
             self.assertEqual(receipt["receipt"]["backend_version"], "1.2.test")
-            self.assertEqual(receipt["receipt"]["version_basis"], "installed-package")
+            self.assertEqual(receipt["receipt"]["version_basis"], "installed-backend")
             self.assertEqual(receipt["flip"]["strategy"], "media-extract")
 
     def test_backend_failure_does_not_leak_diagnostics(self):

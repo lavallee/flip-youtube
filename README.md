@@ -1,42 +1,77 @@
 # flip-youtube
 
 Make timestamped transcript evidence bundles using established video tools. The Python
-API and CLI work independently of Flip; the plugin adds a capture-and-verification workflow.
-Version 0.1.0 is an initial local implementation, not a guarantee of YouTube availability.
+API and CLI work independently of Flip; the plugin adds capture and quote-verification guidance.
+Version 0.2.0 adds an explicit yt-dlp caption backend and deterministic archive captures.
 
 ## Install and capture
 
+Install this checkout with `uv tool install '.[captions]'` or `pip install '.[captions]'`.
+The optional extra supplies `youtube-transcript-api`; imports need no third-party packages.
+
 ```sh
-pip install '.[captions]'
 flip-youtube 'https://www.youtube.com/watch?v=VIDEO_ID_HERE' ./capture --languages en,en-US
 flip-youtube --doctor
 ```
 
-Replace VIDEO_ID_HERE with an actual eleven-character id. `youtube-transcript-api` owns
-caption retrieval. We select manual tracks in requested languages before automatic ones;
-we do not translate silently or infer origin from a caption filename. IP blocking,
-missing captions, and backend failures exit nonzero without a success bundle.
-`--doctor` checks installation, not network access.
+Replace VIDEO_ID_HERE with an actual eleven-character id. The default backend selects
+manual tracks in requested languages before automatic tracks. It does not translate
+silently or infer origin from filenames. Missing captions and backend failures exit
+nonzero without a success bundle. `--doctor` checks installation, not platform access.
 
-The bundle contains `backend.json` (the API's returned structured transcript, not raw
-YouTube HTTP bytes), `evidence.json` (normalized segments, origin, language and coverage),
-`transcript.txt` (readable timestamps), and `flip.json` (Flip capture envelope plus acquisition receipt).
-An unchanged transcript and backend payload produce identical file bytes; no wall-clock
-time or backend version is injected into normalized evidence. The receipt retains the
-adapter version, backend version when known, and hashes of backend/evidence JSON. Live
-caption retrieval records the installed backend version; imports record a producer-declared
-`backend_version` or null when unknown. Flip records acquisition time separately.
-Existing nonempty destinations are refused. Refresh into a new directory.
+For the separately installed [yt-dlp](https://github.com/yt-dlp/yt-dlp) command:
 
-Manual captions are classified by the backend: they do not establish publisher authorship
+```sh
+flip-youtube VIDEO_ID_HERE ./capture --backend yt-dlp --languages en,en-US
+```
+
+This explicit backend first checks the returned video identity and available track metadata,
+then requests exactly one original JSON3 caption track. Manual and automatic tracks use
+separate download flags; translated tracks and live chat are excluded. It retains the
+original JSON3 bytes and the backend metadata response. It disables implicit configuration,
+uses bounded calls, and does not retry a refused request, switch identities, or claim a
+partially written file is successful. No audio download or ASR execution happens implicitly.
+
+## What lands
+
+`bundle.zip` is a deterministic, uncompressed archive containing:
+
+- `backend.json`: the selected backend's structured transcript, or exact imported JSON bytes.
+- `evidence.json`: normalized segments, language, origin, coverage and optional video metadata.
+- `transcript.txt`: readable timestamps.
+- `metadata.json` and `caption.json3`: original yt-dlp artifacts, when that backend is used.
+- `audio.bin`: retained input audio for local ASR imports.
+
+`flip.json` contains the capture envelope and acquisition receipt, including backend version,
+origin basis, and archive/evidence hashes. The archive uses stable member order, timestamps,
+and permissions; it adds no capture time. Audio is copied in bounded chunks. Existing
+nonempty destinations are refused. Refresh into a new directory.
+
+```sh
+unzip -p capture/bundle.zip evidence.json
+flip-youtube --extract capture/bundle.zip --out transcript.txt
+flip-youtube --compare old-capture new-capture
+```
+
+Extraction creates new output exclusively and refuses aliases or existing files. Comparison
+accepts v0.1 loose bundles and v0.2 archives, hashes retained artifacts, and reports
+`changed`, `evidence_changed`, and `changed_members`. It rejects mismatched video ids and
+ASR audio that does not match its recorded hash. Both changed and unchanged comparisons
+exit zero; invalid inputs exit nonzero. Comparison does not renew platform access.
+
+Raw backend changes can occur without normalized evidence changes, for example signed URLs
+in video metadata or a backend version update. Those still change the archive's bytes;
+comparison distinguishes them from changed transcript, origin, or normalized metadata.
+Raw backend artifacts may contain signed/private URLs; inspect before sharing captures.
+
+Manual captions are classified by the backend; that does not establish publisher authorship
 or exact speech. Every transcript remains unverified against audio. Coverage means one
-selected track, not every spoken word, visual, comment, or language in the video.
+selected track, not every spoken word, visual, comment or language in the video. No
+transcript truncation or generated highlights are substituted for captured text.
 
 ## Optional local ASR
 
-Use an independent tool such as yt-dlp to obtain audio and an ASR engine such as
-faster-whisper to transcribe it. Models, GPU libraries and private services are not dependencies.
-No download or model execution happens implicitly. Export this small JSON contract:
+Use a separate media acquisition tool and an ASR engine such as faster-whisper. Export:
 
 ```json
 {"video_id":"abcDEF123_-","origin":"local-asr","backend":"faster-whisper","model":"small.en","language":"en","segments":[{"start":0.0,"duration":2.4,"text":"Example speech."}]}
@@ -46,83 +81,74 @@ No download or model execution happens implicitly. Export this small JSON contra
 flip-youtube abcDEF123_- ./asr-capture --import-json result.json --audio recording.wav
 ```
 
-The original JSON bytes and input audio are retained; evidence records the audio SHA-256
-and declared model. Imports use capture method `copy`, including synthetic fixtures;
-they do not claim that this command retrieved media. Original caption/ASR origin and
-backend version are retained as producer assertions, not independently attested.
-The adapter validates the video id and segment structure but cannot prove audio belongs to
-that video. No ASR accuracy or performance claim is made.
+The original JSON and audio are retained; normalized evidence records audio SHA-256 and
+model. Imports use `copy` acquisition and record producer-declared caption/ASR origin and
+backend version (or null when unknown). They do not claim this command retrieved media.
+The adapter cannot prove the audio belongs to the declared video. Models, GPU libraries,
+and private services are not dependencies. No ASR accuracy or performance claim is made.
 
 ## Flip integration
 
-Install the CLI separately from Flip. Add this operator-owned lane to your Flip config:
-
-```toml
-[fetchers.talk]
-youtube = "flip-youtube {url} {dest}"
-```
+Install Flip separately. The installed wheel includes the plugin manifest, workflow,
+skill, license, examples and documentation.
 
 ```sh
 flip plugin doctor "$(flip-youtube --plugin-path)"
 flip plugin link "$(flip-youtube --plugin-path)"
-flip add-source 'https://www.youtube.com/watch?v=VIDEO_ID_HERE' --kind talk --via youtube
 ```
 
-The plugin has definition exports only; linking does not configure a fetcher. The wheel
-includes the CLI, plugin manifest, workflow, skill, license and example.
-`flip-youtube --plugin-path` locates these installed assets without a source checkout. Capture through Flip,
-read what landed, grade it, and check quotations against audio before citing them.
+Configure operator-owned lanes:
 
-## Why these backends
+```toml
+[fetchers.talk]
+youtube = "flip-youtube {url} {dest}"
+youtube-ytdlp = "flip-youtube {url} {dest} --backend yt-dlp"
+[fetchers.web]
+youtube = "flip-youtube {url} {dest}"
+youtube-ytdlp = "flip-youtube {url} {dest} --backend yt-dlp"
+[extractors.zip]
+youtube = "flip-youtube --extract {src} --out {out}"
+```
 
-[YouTube Transcript API](https://github.com/jdepoix/youtube-transcript-api) provides explicit
-manual/generated track metadata and timestamped segments under MIT. Adopt that public API
-instead of maintaining YouTube request internals. Its documentation also identifies IP
-blocking: availability is a live dependency, not established by our fixtures.
-[yt-dlp](https://github.com/yt-dlp/yt-dlp) is the broader media acquisition tool (Unlicense
-for its source; packaged dependencies have their own terms); keep it outside this adapter.
-[faster-whisper](https://github.com/SYSTRAN/faster-whisper) is an optional MIT ASR candidate;
-keep model selection and execution with the caller. These decisions concern mechanisms,
-not benchmark validation. No upstream implementation was copied.
+```sh
+flip add-source 'https://www.youtube.com/watch?v=VIDEO_ID_HERE' --kind talk --via youtube
+flip extract T1 --via youtube --method transcript
+flip source recheck T1 --via youtube
+```
 
-## Verify
+Use the returned source id. The web lane supports Flip 0.22's canonical-URL recheck
+routing. Linking definitions does not configure these fetchers or enable handlers.
+The archive is the sole non-envelope file: Flip recheck now detects a transcript change
+even when the same retained audio is much larger. No Flip core change is required.
+A first refresh of a v0.1 loose capture changes its storage representation; subsequent
+v0.2 captures compare the full archive. Do not rewrite old custody to migrate it.
+
+Old v0.1 bundle extraction remains supported through `[extractors.json]` or
+`[extractors.bin]` using the same extractor command. New captures use `[extractors.zip]`.
+
+## Tool choices and validation
+
+[YouTube Transcript API](https://github.com/jdepoix/youtube-transcript-api) provides
+manual/generated metadata and timed segments. [yt-dlp's subtitle implementation](https://github.com/yt-dlp/yt-dlp/blob/2026.07.04/yt_dlp/YoutubeDL.py)
+provides the second explicit acquisition mechanism. [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+remains an optional external ASR producer.
+
+We also inspected the [last30days YouTube module at a pinned revision](https://github.com/mvanhorn/last30days-skill/blob/56ba5ace27e4697aedc60aa0b1e1bfdcd592ff20/skills/last30days/scripts/lib/youtube_yt.py).
+Its distinction between acquisition errors and unavailable captions is useful. Its
+multi-language salvage, cleaned/truncated plaintext and discovery highlights serve a
+different purpose from custody. We retain timing, exact artifacts and full returned text;
+we do not adopt its SSH routing, identity defaults, paid fallback, or ranking as source grade.
+No upstream implementation was copied. The assessed last30days code is MIT licensed.
 
 ```sh
 PYTHONPATH=src python -m unittest discover -s tests -v
+FLIP_TEST_COMMAND=/path/to/flip PYTHONPATH=src python -m unittest discover -s tests -v
 flip-youtube abcDEF123_- ./example-capture --import-json examples/manual.json --synthetic
 ```
 
-The fixture is original synthetic material. It tests provenance, preservation, timing and
-failure handling; it does not establish live platform access or transcription correctness.
-
-Flip 0.22 chooses the largest captured file as primary. That can be `evidence.json`,
-`backend.json`, or retained ASR audio. To derive text through Flip while recording its
-lineage, configure this adapter's bundle-aware extractor for relevant primary formats:
-
-```toml
-[extractors.json]
-youtube = "flip-youtube --extract {src} --out {out}"
-[extractors.bin]
-youtube = "flip-youtube --extract {src} --out {out}"
-```
-
-Then run `flip extract T1 --via youtube --method transcript`. The extractor reads the
-captured sibling `evidence.json`, so it works even when audio is primary. Extraction
-creates a new output exclusively and refuses existing files or aliases to captured input.
-For rechecking
-URL sources in Flip 0.22, also define the same `youtube` command under `[fetchers.web]`
-and use `flip source recheck T1 --via youtube`; current recheck URL routing uses `web`.
-
-**Recheck covers only Flip's selected primary file, not the whole bundle.** In an ASR
-bundle where audio is largest, a changed transcript with identical audio can report
-`unchanged`. This also applies to changes confined to any non-primary file. For transcript
-freshness, make a new capture and compare `evidence.json` (or its SHA-256 in the receipt);
-do not use audio-primary recheck to clear doubts about transcript text. An opt-in actual
-Flip test demonstrates this limitation with unchanged audio and changed transcript.
-Run it with `FLIP_TEST_COMMAND=/path/to/flip`; otherwise it is skipped.
-
-Local validation: eleven offline tests plus the actual Flip boundary test, built wheel installed in an empty environment,
-real Flip capture/extraction, plugin validation and an unchanged recheck passed. The tiny
-synthetic fixture triggers Flip's size-based thin-capture warning; it is deliberately
-short, not a real video. One directed live probe using youtube-transcript-api 1.2.4
-returned `IpBlocked`; successful live capture and any ASR engine execution remain unverified.
+Tests cover deterministic archives, legacy reads, raw retention, origin selection,
+refused/partial backend results, extraction safety, comparison and actual Flip zip
+extraction plus unchanged/changed transcript rechecks with identical audio. Fixtures are
+original synthetic material. Live transcript-api access returned `IpBlocked`; a bounded
+changed-backend yt-dlp test returned HTTP 429. Successful live acquisition and ASR engine
+execution remain unverified. Neither failure is evidence that the video lacks captions.

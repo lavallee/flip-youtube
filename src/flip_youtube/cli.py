@@ -7,12 +7,13 @@ import importlib.metadata
 import json
 import math
 import re
-import shutil
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 from . import __version__
+from .archive import compare, read_member, write_archive
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -74,7 +75,12 @@ def fetch(vid: str, languages: list[str], api=None) -> dict:
             from youtube_transcript_api import YouTubeTranscriptApi
         except ImportError as exc:
             raise CaptureError("install flip-youtube[captions] to fetch captions") from exc
-        api = YouTubeTranscriptApi()
+        from requests import Session
+        class TimedSession(Session):
+            def request(self, *args, **kwargs):
+                kwargs.setdefault("timeout", (10, 30))
+                return super().request(*args, **kwargs)
+        api = YouTubeTranscriptApi(http_client=TimedSession())
     try:
         available = list(api.list(vid))
         # A human-created requested language wins over any generated requested language.
@@ -102,7 +108,10 @@ def fetch(vid: str, languages: list[str], api=None) -> dict:
 
 def bundle(payload: dict, dest: Path, *, raw_bytes: bytes | None = None,
            audio: Path | None = None, synthetic: bool = False,
-           acquisition: str = "copy") -> dict:
+           acquisition: str = "copy", artifacts: dict[str, bytes] | None = None) -> dict:
+    artifacts = artifacts or {}
+    if set(artifacts) - {"metadata.json", "caption.json3"} or any(not isinstance(v, bytes) for v in artifacts.values()):
+        raise CaptureError("unsupported raw backend artifacts")
     if acquisition not in {"copy", "media-extract"}:
         raise CaptureError("unsupported acquisition method")
     if synthetic and acquisition != "copy":
@@ -118,7 +127,7 @@ def bundle(payload: dict, dest: Path, *, raw_bytes: bytes | None = None,
     if origin == "local-asr" and (audio is None or not audio.is_file() or
                                   not isinstance(payload.get("model"), str) or not payload["model"].strip()):
         raise CaptureError("local ASR requires retained input audio and a model identifier")
-    if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+    if dest.is_symlink() or (dest.exists() and (not dest.is_dir() or any(dest.iterdir()))):
         raise CaptureError("destination must be new or empty; use a new destination for refresh")
     canonical = f"https://www.youtube.com/watch?v={vid}"
     evidence = {"schema_version": 1, "video_id": vid, "url": canonical,
@@ -129,6 +138,10 @@ def bundle(payload: dict, dest: Path, *, raw_bytes: bytes | None = None,
                              "first_start_s": rows[0]["start"],
                              "last_end_s": max(r["start"] + r["duration"] for r in rows)},
                 "quote_status": "unverified against audio"}
+    if payload.get("metadata") is not None:
+        if not isinstance(payload["metadata"], dict):
+            raise CaptureError("metadata must be an object")
+        evidence["metadata"] = payload["metadata"]
     if origin == "local-asr":
         evidence["model"] = payload["model"]
         with audio.open("rb") as stream:
@@ -137,12 +150,12 @@ def bundle(payload: dict, dest: Path, *, raw_bytes: bytes | None = None,
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         stage = Path(temp) / "bundle"
         stage.mkdir()
-        (stage / "backend.json").write_bytes(raw_bytes if raw_bytes is not None else dump(payload))
-        (stage / "evidence.json").write_bytes(dump(evidence))
+        contents = {"backend.json": raw_bytes if raw_bytes is not None else dump(payload),
+                    "evidence.json": dump(evidence), **artifacts}
         lines = [f"[{r['start']:.3f}s +{r['duration']:.3f}s] {r['text']}" for r in rows]
-        (stage / "transcript.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        if origin == "local-asr":
-            shutil.copyfile(audio, stage / "audio.bin")
+        contents["transcript.txt"] = ("\n".join(lines) + "\n").encode("utf-8")
+        write_archive(stage / "bundle.zip", contents, audio if origin == "local-asr" else None,
+                      expected_audio_sha=evidence.get("audio_sha256"))
         note = (f"{origin}; language {payload['language']}; single track, whole-video coverage "
                 "unverified; verify quotations against audio")
         if synthetic:
@@ -153,15 +166,18 @@ def bundle(payload: dict, dest: Path, *, raw_bytes: bytes | None = None,
         receipt = {"adapter": "flip-youtube", "adapter_version": __version__,
                    "acquisition": acquisition, "origin": origin, "synthetic": synthetic,
                    "backend": payload["backend"], "backend_version": backend_version,
-                   "version_basis": "producer-declared" if acquisition == "copy" else "installed-package",
+                   "version_basis": "producer-declared" if acquisition == "copy" else "installed-backend",
                    "origin_basis": "producer-declared" if acquisition == "copy" else "backend-track-metadata",
-                   "backend_sha256": hashlib.sha256((stage / "backend.json").read_bytes()).hexdigest(),
-                   "evidence_sha256": hashlib.sha256((stage / "evidence.json").read_bytes()).hexdigest()}
+                   "backend_sha256": hashlib.sha256(contents["backend.json"]).hexdigest(),
+                   "evidence_sha256": hashlib.sha256(contents["evidence.json"]).hexdigest()}
+        receipt["layout"] = "deterministic-zip-v2"
+        with (stage / "bundle.zip").open("rb") as stream:
+            receipt["bundle_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
         if acquisition == "copy":
             note = "Imported producer payload; " + note
         (stage / "flip.json").write_bytes(dump({"receipt": receipt, "flip": {
             "title": f"YouTube {vid} transcript", "canonical_url": canonical,
-            "strategy": acquisition, "status": "success", "note": note}}))
+            "strategy": acquisition, "status": "success", "mime": "application/zip", "note": note}}))
         if dest.exists():
             dest.rmdir()
         stage.rename(dest)
@@ -184,6 +200,8 @@ def main(argv=None) -> int:
     parser.add_argument("url", nargs="?")
     parser.add_argument("dest", nargs="?", type=Path)
     parser.add_argument("--languages", default="en,en-US,en-GB")
+    parser.add_argument("--backend", choices=["transcript-api", "yt-dlp"], default="transcript-api")
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("OLD", "NEW"), help="compare captured bundles without platform access")
     parser.add_argument("--import-json", type=Path, help="import a backend payload; preserve original bytes")
     parser.add_argument("--audio", type=Path, help="required retained input audio for local-asr payloads")
     parser.add_argument("--synthetic", action="store_true", help="mark imported fixture as synthetic")
@@ -191,8 +209,15 @@ def main(argv=None) -> int:
     parser.add_argument("--plugin-path", action="store_true", help="print installed Flip plugin directory")
     parser.add_argument("--extract", type=Path, help="read a captured bundle primary file and extract its transcript")
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--version", action="version", version="flip-youtube 0.1.0")
+    parser.add_argument("--version", action="version", version=f"flip-youtube {__version__}")
     args = parser.parse_args(argv)
+    if args.compare:
+        try:
+            print(json.dumps(compare(*args.compare), sort_keys=True))
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+            print(f"flip-youtube: bundle comparison refused ({type(exc).__name__})", file=sys.stderr)
+            return 1
+        return 0
     if args.plugin_path:
         try:
             print(plugin_path())
@@ -209,13 +234,13 @@ def main(argv=None) -> int:
                 raise CaptureError("input must be an existing captured file")
             if args.out.resolve() in {args.extract.resolve(), evidence_path.resolve()}:
                 raise CaptureError("output must not alias captured input")
-            evidence = json.loads(evidence_path.read_text())
+            evidence = json.loads(read_member(args.extract, "evidence.json"))
             rows = segments(evidence["segments"])
             # Exclusive creation also rejects existing files, hardlinks and dangling
             # symlinks atomically; an extractor never overwrites custody or derivatives.
             with args.out.open("x", encoding="utf-8") as stream:
                 stream.write("\n".join(f"[{r['start']:.3f}s] {r['text']}" for r in rows) + "\n")
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
             print(f"flip-youtube: extraction refused ({type(exc).__name__}); output must be new and input valid", file=sys.stderr)
             return 1
         return 0
@@ -234,13 +259,20 @@ def main(argv=None) -> int:
         if args.dest.exists() and (not args.dest.is_dir() or any(args.dest.iterdir())):
             raise CaptureError("destination must be new or empty; use a new destination for refresh")
         raw = args.import_json.read_bytes() if args.import_json else None
-        payload = json.loads(raw) if raw is not None else fetch(vid, args.languages.split(","))
+        artifacts = {}
+        if raw is not None:
+            payload = json.loads(raw)
+        elif args.backend == "yt-dlp":
+            from .ytdlp import fetch_ytdlp
+            payload, artifacts = fetch_ytdlp(vid, args.languages.split(","))
+        else:
+            payload = fetch(vid, args.languages.split(","))
         if not isinstance(payload, dict) or payload.get("video_id") != vid:
             raise CaptureError("backend payload video id does not match requested video")
         if args.synthetic and args.import_json is None:
             raise CaptureError("--synthetic requires --import-json")
         evidence = bundle(payload, args.dest, raw_bytes=raw, audio=args.audio, synthetic=args.synthetic,
-                          acquisition="copy" if args.import_json else "media-extract")
+                          acquisition="copy" if args.import_json else "media-extract", artifacts=artifacts)
     except (CaptureError, OSError, ValueError, TypeError) as exc:
         print(f"flip-youtube: {exc}", file=sys.stderr)
         return 1

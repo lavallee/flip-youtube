@@ -22,5 +22,5 @@ jobs:
           /tmp/installed/bin/flip plugin doctor "$(/tmp/installed/bin/flip-youtube --plugin-path)"
           cd /tmp
           /tmp/installed/bin/flip-youtube abcDEF123_- /tmp/capture --import-json "$GITHUB_WORKSPACE/examples/manual.json" --synthetic
-          /tmp/installed/bin/flip-youtube --extract /tmp/capture/evidence.json --out /tmp/transcript.txt
-          if /tmp/installed/bin/flip-youtube --extract /tmp/capture/evidence.json --out /tmp/transcript.txt; then exit 1; fi
+          /tmp/installed/bin/flip-youtube --extract /tmp/capture/bundle.zip --out /tmp/transcript.txt
+          if /tmp/installed/bin/flip-youtube --extract /tmp/capture/bundle.zip --out /tmp/transcript.txt; then exit 1; fi
