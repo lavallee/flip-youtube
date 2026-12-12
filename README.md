@@ -1,12 +1,14 @@
 # flip-youtube
 
 Make timestamped transcript evidence bundles using established video tools. The Python
-API and CLI work independently of Flip; the plugin adds capture and quote-verification guidance.
+API and CLI work independently of [Flip](https://lavallee.github.io/flip/)
+([`lavallee/flip`](https://github.com/lavallee/flip)); the plugin adds capture and quote-verification guidance.
 Version 0.2.0 adds an explicit yt-dlp caption backend and deterministic archive captures.
 
 ## Install and capture
 
-Install this checkout with `uv tool install '.[captions]'` or `pip install '.[captions]'`.
+Install with `uv tool install 'flip-youtube[captions] @ git+https://github.com/lavallee/flip-youtube'`
+(or from a local checkout with `uv tool install '.[captions]'` / `pip install '.[captions]'`).
 The optional extra supplies `youtube-transcript-api`; imports need no third-party packages.
 
 ```sh
@@ -89,7 +91,7 @@ and private services are not dependencies. No ASR accuracy or performance claim 
 
 ## Flip integration
 
-Install Flip separately. The installed wheel includes the plugin manifest, workflow,
+Install [Flip](https://lavallee.github.io/flip/) separately (`uv tool install flip-notebook`). The installed wheel includes the plugin manifest, workflow,
 skill, license, examples and documentation.
 
 ```sh
